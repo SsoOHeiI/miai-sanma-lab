@@ -100,6 +100,7 @@ export function scoreHand(input) {
   const w = kindOf(input.winTile);
   if (input.closed.length + 3 * openSets !== 14) return { error: '和了形の枚数が不正です' };
   if (ctx.riichi && !menzen) return { error: '副露中はリーチできません' };
+  if (input.haitei && (input.rinshan || input.chankan)) return {error:'海底・河底と嶺上・槍槓は同時に指定できません'};
   const meldSets = melds.map(m => ({ type: 'tri', kind: kindOf(m.tiles[0]), open: m.type !== 'ankan', kan: m.type !== 'pon', meld: true }));
   const allTiles = [...input.closed, ...melds.flatMap(m => m.tiles)];
   const dora = countDora(allTiles, ctx);
@@ -167,7 +168,8 @@ export function scoreHand(input) {
       candidates.push(evaluate(d.pair, full, pl.wait, { input, ctx, menzen, situational, situationalYakuman, dora, doraHan, allKinds, tsuuiisou, chinroutou, ryuuiisou, dbl, c, w, rules }));
     }
   }
-  const valid = candidates.filter(Boolean);
+  if (candidates.length && !candidates.some(r=>r?.yakuman || r?.yaku?.length)) return {error:'役なし',noYaku:true,dora};
+  const valid = candidates.filter(r=>r?.yakuman || r?.yaku?.length);
   if (!valid.length) return { error: '和了形ではありません' };
   valid.sort((a, b) => (b.total - a.total) || (b.han - a.han) || (b.fu - a.fu));
   const best = valid[0];

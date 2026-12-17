@@ -15,6 +15,8 @@ export const RULE_FIELDS = [
   { key: 'length', label: '対局の長さ', type: 'select', options: [['hanchan', '半荘戦'], ['tonpu', '東風戦']], calc: false, ai: 'input' },
   { key: 'startPoints', label: '初期持ち点', type: 'number', min: 0, max: 200000, step: 1000, calc: true, ai: 'input' },
   { key: 'returnPoints', label: '返し点', type: 'number', min: 0, max: 200000, step: 1000, calc: true, ai: 'none' },
+  { key: 'autoOka', label: 'オカを返し点と初期点の差から自動計算', type: 'bool', calc: true, ai: 'none' },
+  { key: 'oka', label: '手動オカ（自動計算オフ時・1位に加算、千点単位）', type: 'number', min: -600, max: 600, calc: true, ai: 'none' },
   { key: 'uma1', label: 'ウマ（1位）', type: 'number', min: -100, max: 100, calc: true, ai: 'bot' },
   { key: 'uma2', label: 'ウマ（2位）', type: 'number', min: -100, max: 100, calc: true, ai: 'bot' },
   { key: 'uma3', label: 'ウマ（3位）', type: 'number', min: -100, max: 100, calc: true, ai: 'bot' },
@@ -48,7 +50,7 @@ export const JANTAMA = Object.freeze({
   nukiEnabled: true, nukiHan: 1, kitaYakuhai: false,
   tsumoLoss: true,
   length: 'hanchan',
-  startPoints: 35000, returnPoints: 40000,
+  startPoints: 35000, returnPoints: 35000, autoOka: true, oka: 0,
   uma1: 15, uma2: 0, uma3: -15,
   kuitan: true, atozuke: true,
   doubleYakuman: true, multiYakuman: true, kazoe: true, kiriage: false,
@@ -56,7 +58,7 @@ export const JANTAMA = Object.freeze({
   honbaRon: 300, honbaTsumo: 100,
   notes: '',
   // 公式資料で確認できなかった値（UIに「要確認」と表示する）
-  unverified: ['tsumoLoss', 'kitaYakuhai', 'honbaRon', 'honbaTsumo', 'uma1', 'uma2', 'uma3'],
+  unverified: ['returnPoints', 'tsumoLoss', 'kitaYakuhai', 'honbaRon', 'honbaTsumo', 'uma1', 'uma2', 'uma3'],
 });
 
 export const RULES_KEY = 'sanmalab-rules-v2';
@@ -75,7 +77,8 @@ export function saveRuleStore(store, storage = globalThis.localStorage) {
 export function allPresets(store) { return [JANTAMA, ...store.presets.filter(p => !p.builtin)]; }
 
 export function activeRules(store) {
-  return normalizeRules(allPresets(store).find(p => p.id === store.activeId) || JANTAMA);
+  try { return normalizeRules(allPresets(store).find(p => p.id === store.activeId) || JANTAMA); }
+  catch { store.activeId='jantama'; return normalizeRules(JANTAMA); }
 }
 
 export function normalizeRules(r) {
@@ -84,9 +87,10 @@ export function normalizeRules(r) {
     if (f.type === 'number') {
       let v = Number(out[f.key]);
       if (!Number.isFinite(v)) v = JANTAMA[f.key];
-      out[f.key] = Math.min(f.max, Math.max(f.min, v));
+      out[f.key] = Math.min(f.max, Math.max(f.min, Math.round(v)));
     } else if (f.type === 'bool') out[f.key] = Boolean(out[f.key]);
   }
+  if (out.redPin+out.goldPin>4 || out.redSou+out.goldSou>4) throw Error('赤と金の合計は筒・索それぞれ4枚以内です');
   if (!r.builtin) out.unverified = [];
   return out;
 }
@@ -107,4 +111,16 @@ export function tileLimits(r) {
   return {
     '5pr': r.redPin, '5sr': r.redSou, '5pg': r.goldPin, '5sg': r.goldSou,
   };
+}
+
+
+// A preview with the current stacks, before assigning outstanding riichi deposits.
+export function settlement(scores, ranks, r) {
+  const oka = r.autoOka ? 3*(r.returnPoints-r.startPoints)/1000 : r.oka;
+  const rows = scores.map((points,i) => {
+    const rank=ranks[i], uma=r['uma'+rank], bonus=rank===1 ? oka : 0;
+    const total=(points-r.returnPoints)/1000+uma+bonus;
+    return {rank,points,uma,bonus,total};
+  });
+  return {oka,rows,net:rows.reduce((sum,row)=>sum+row.total,0)};
 }

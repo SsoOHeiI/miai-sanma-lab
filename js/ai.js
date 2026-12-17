@@ -30,24 +30,32 @@ async function tx(mode, fn) {
   return new Promise((res, rej) => {
     const t = db.transaction(STORE, mode);
     const out = fn(t.objectStore(STORE));
-    t.oncomplete = () => { db.close(); res(out.result ?? out); };
+    t.oncomplete = () => { db.close(); res(out.result); };
     t.onerror = t.onabort = () => { db.close(); rej(t.error || new Error('IndexedDBの操作に失敗しました')); };
   });
 }
-export async function cacheModel(file, digest = null) {
-  try { await navigator.storage?.persist?.(); } catch { /* 任意 */ }
-  const meta = { digest, name: file.name, size: file.size, savedAt: new Date().toISOString() };
-  await tx('readwrite', s => s.put({ meta, blob: file }, 'current'));
+async function saveBytes(bytes, meta) {
+  // Safari can reject File/Blob in IndexedDB. Store one ArrayBuffer, with metadata
+  // in the same transaction so a quota failure leaves the old model intact.
+  await tx('readwrite', s=>{
+    s.put(meta,'info');
+    return s.put({meta,bytes:bytes.buffer},'current');
+  });
   return meta;
 }
+export async function cacheModel(file) {
+  return saveBytes(new Uint8Array(await file.arrayBuffer()),{name:file.name,size:file.size,savedAt:new Date().toISOString()});
+}
 export async function cachedModelMeta() {
-  try { const v = await tx('readonly', s => s.get('current')); return v?.meta || null; } catch { return null; }
+  try {
+    const m=await tx('readonly',s=>s.get('info'));
+    if(m?.name) return m;
+    return (await tx('readonly',s=>s.get('current')))?.meta ?? null;
+  } catch {return null;}
 }
-async function cachedModelBlob() {
-  const v = await tx('readonly', s => s.get('current'));
-  return v?.blob || null;
+export async function clearCachedModel() {
+  await tx('readwrite',s=>{s.delete('info');return s.delete('current');});
 }
-export async function clearCachedModel() { await tx('readwrite', s => s.delete('current')); }
 
 export async function storageEstimate() {
   try { return await navigator.storage?.estimate?.(); } catch { return null; }
@@ -58,7 +66,7 @@ export async function installOfficial(file, report, signal) {
   if (signal?.aborted) throw new Error('中止しました');
   report?.('検証済みモデルを端末に保存中…', 1);
   await closeClient();
-  return cacheModel(new File([bytes], RELEASE.name), RELEASE.digest);
+  return saveBytes(bytes,{name:RELEASE.name,size:bytes.length,digest:RELEASE.digest,savedAt:new Date().toISOString()});
 }
 
 // ---------- 推論クライアント ----------
@@ -101,11 +109,12 @@ export async function ensureClient(opts) {
     if (!opts.url) throw new Error('モデルURLを入力してください');
     modelOpts = { modelUrl: new URL(opts.url, location.href).href, expectedSha256: opts.sha || undefined, onDownloadProgress: progress };
   } else {
-    const blob = opts.source === 'file' ? opts.file : await cachedModelBlob();
-    if (!blob) throw new Error('モデルファイルが選択されていません（キャッシュもありません）');
-    opts.onProgress?.('モデル読込 ' + mb(blob.size), null);
-    const bytes = new Uint8Array(await blob.arrayBuffer());
-    const digest = opts.source === "cache" && (await cachedModelMeta())?.digest === RELEASE.digest ? RELEASE.digest : opts.sha;
+    const saved = opts.source==='cache' ? await tx('readonly',s=>s.get('current')) : null;
+    const blob = opts.source==='file' ? opts.file : saved?.blob;
+    if (!blob && !saved?.bytes) throw new Error('初回のモデル準備が必要です。公式ファイルを選択してください。');
+    opts.onProgress?.('モデル読込 ' + mb(saved?.bytes?.byteLength ?? blob.size),null);
+    const bytes=new Uint8Array(saved?.bytes ?? await blob.arrayBuffer());
+    const digest=saved?.meta?.digest===RELEASE.digest ? RELEASE.digest : opts.sha;
     if (digest) {
       const h = await sha256(bytes);
       if (h !== digest.toLowerCase()) throw new Error('SHA-256が一致しません（' + h.slice(0, 16) + '…）');

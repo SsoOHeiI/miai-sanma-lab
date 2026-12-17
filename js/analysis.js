@@ -1,5 +1,5 @@
 // 簡易分析：牌効率・鳴き比較・聴牌時の打点（AI推論ではない）
-import { kindOf, counts34, SANMA_KINDS, kindToTile, sortTiles, isRed, isGold } from './tiles.js';
+import { kindOf, counts34, SANMA_KINDS, kindToTile, label, sortTiles, isRed, isGold } from './tiles.js';
 import { shanten, ukeire } from './shanten.js';
 import { scoreHand } from './score.js';
 import { fullHand, visibleTiles, seatWind, windKind } from './state.js';
@@ -45,20 +45,28 @@ export function tenpaiValues(state, rules, hand13, melds, { riichiFlag, furitenK
   const open = melds.length;
   if (shanten(c, open) !== 0) return [];
   const out = [];
-  const vis = counts34(visibleTiles(state));
+  const exposed = visibleTiles(state);
+  const vis = counts34(exposed);
   for (const k of SANMA_KINDS) {
     if (c[k] >= 4) continue;
     c[k]++;
     const s = shanten(c, open);
     c[k]--;
     if (s !== -1) continue;
-    const win = kindToTile(k);
+    const base = kindToTile(k);
+    const red=base==='5p'?rules.redPin:base==='5s'?rules.redSou:0;
+    const gold=base==='5p'?rules.goldPin:base==='5s'?rules.goldSou:0;
+    for (const [win,limit] of [[base,4-red-gold],[base+'r',red],[base+'g',gold]]) {
+    const left = limit-exposed.filter(x=>x===win).length;
+    if (!limit || (left<=0 && (vis[k]<4 || win!==base))) continue;
     const closed = [...hand13, win];
     const common = { closed, melds, winTile: win, bakaze: ctx.bakaze, jikaze: ctx.jikaze, doraIndicators: ctx.doraIndicators, nuki: ctx.nuki, honba: ctx.honba, kyotaku: ctx.kyotaku, rules };
     const ron = scoreHand({ ...common, tsumo: false, riichi: riichiFlag ? 1 : 0 });
     const tsumo = scoreHand({ ...common, tsumo: true, riichi: riichiFlag ? 1 : 0 });
-    out.push({ kind: k, tile: win, left: Math.max(0, 4 - vis[k]), ron, tsumo, furiten: furitenKinds.has(k) });
+    out.push({ kind: k, tile: win, left:Math.max(0,left), ron, tsumo, furiten:furitenKinds.has(k) });
+    }
   }
+  if(out.some(v=>v.furiten)) for (const v of out) v.furiten=true;
   return out;
 }
 
@@ -80,7 +88,8 @@ export function discardOptions(state, rules) {
   const base = shanten(counts34(hand), open);
   const seen = new Set();
   const rows = [];
-  for (const t of sortTiles(hand)) {
+  if (me.riichi && !state.tsumo) throw Error('リーチ中はツモ牌を分けて入力してください');
+  for (const t of me.riichi ? [state.tsumo] : sortTiles(hand)) {
     if (seen.has(t)) continue;
     seen.add(t);
     const h = removeOne(hand, t);
@@ -90,8 +99,8 @@ export function discardOptions(state, rules) {
     if (u.shanten === 0) {
       const f = new Set(furiten); f.add(kindOf(t));
       row.values = {
-        dama: tenpaiValues(state, rules, h, melds, { riichiFlag: false, furitenKinds: f }),
-        riichi: menzen && !me.riichi ? tenpaiValues(state, rules, h, melds, { riichiFlag: true, furitenKinds: f }) : null,
+        dama: tenpaiValues(state, rules, h, melds, { riichiFlag: me.riichi, furitenKinds: f }),
+        riichi: menzen && !me.riichi && me.score>=1000 && (state.table.remaining??55)>=4 ? tenpaiValues(state, rules, h, melds, { riichiFlag: true, furitenKinds: f }) : null,
       };
       row.furiten = row.values.dama.some(v => v.furiten);
     }
@@ -99,14 +108,14 @@ export function discardOptions(state, rules) {
   }
   rows.sort((a, b) => a.shanten - b.shanten || b.total - a.total || kindOf(a.tile) - kindOf(b.tile));
   const extras = [];
-  if (rules.nukiEnabled && hand.some(t => t === 'N')) {
+  if (rules.nukiEnabled && (!me.riichi || state.tsumo==='N') && hand.includes('N')) {
     const h = removeKind(hand, 30, 1);
     const u = ukeire(counts34(h), open, vis, SANMA_KINDS);
     extras.push({ label: '北抜き（嶺上ツモ前）', shanten: u.shanten, total: u.total, waits: u.waits });
   }
   const c14 = counts34(hand);
   for (const k of SANMA_KINDS) {
-    if (c14[k] === 4 && open < 4) {
+    if (!me.riichi && c14[k] === 4 && open < 4) {
       const h = removeKind(hand, k, 4);
       const u = ukeire(counts34(h), open + 1, vis, SANMA_KINDS);
       extras.push({ label: '暗槓 ' + kindToTile(k) + '（嶺上ツモ前）', shanten: u.shanten, total: u.total, waits: u.waits });
@@ -145,7 +154,7 @@ export function callOptions(state, rules) {
   const cAll = counts34([...hand, t]);
   if (shanten(cAll, open) === -1) {
     const ctx = ctxFor(state, rules);
-    const r = scoreHand({ closed: [...hand, t], melds: me.melds, winTile: t, tsumo: false, riichi: me.riichi ? 1 : 0, bakaze: ctx.bakaze, jikaze: ctx.jikaze, doraIndicators: ctx.doraIndicators, uraIndicators: state.agari.ura, nuki: ctx.nuki, honba: ctx.honba, kyotaku: ctx.kyotaku, chankan: state.agari.chankan, haitei: state.agari.haitei, rules });
+    const r = scoreHand({ closed: [...hand, t], melds: me.melds, winTile: t, tsumo: false, riichi: me.riichi ? 1 : 0, bakaze: ctx.bakaze, jikaze: ctx.jikaze, doraIndicators: ctx.doraIndicators, uraIndicators: state.agari.ura, nuki: ctx.nuki, honba: ctx.honba, kyotaku: ctx.kyotaku, ippatsu: state.agari.ippatsu, chankan: state.agari.chankan, haitei: state.agari.haitei, rules });
     const furiten = ownFuritenKinds(state);
     const waitsFuriten = [...furiten].some(fk => { const c = counts34(hand); c[fk]++; const s = shanten(c, open); return s === -1; });
     rows.unshift({ label: 'ロン', agari: r, furiten: waitsFuriten });
@@ -153,7 +162,9 @@ export function callOptions(state, rules) {
   const n = hand.filter(x => kindOf(x) === k).length;
   if (!me.riichi && open < 4 && n >= 2) {
     const after = removeKind(hand, k, 2);
-    const newMelds = [...me.melds, { type: 'pon', tiles: [t, ...hand.filter(x => kindOf(x) === k).slice(0, 2)], from: state.analysis.callFrom }];
+    const used=hand.slice();
+    for (const x of after) used.splice(used.indexOf(x),1);
+    const newMelds = [...me.melds, { type: 'pon', tiles: [t,...used], from: state.analysis.callFrom }];
     const opts = [];
     const seen = new Set();
     for (const d of sortTiles(after)) {
@@ -165,9 +176,9 @@ export function callOptions(state, rules) {
     }
     opts.sort((a, b) => a.shanten - b.shanten || b.total - a.total);
     for (const o of opts.slice(0, 5)) {
-      const row = { label: 'ポン → 打' + o.discard, shanten: o.shanten, total: o.total, waits: o.waits };
+      const row = { label: 'ポン → 打' + label(o.discard), shanten: o.shanten, total: o.total, waits: o.waits };
       if (o.shanten === 0) {
-        const vals = tenpaiValues(state, rules, o.hand13, newMelds, { riichiFlag: false, furitenKinds: ownFuritenKinds(state) });
+        const vals = tenpaiValues(state, rules, o.hand13, newMelds, { riichiFlag: false, furitenKinds: new Set([...ownFuritenKinds(state),kindOf(o.discard)]) });
         row.values = { dama: vals };
         row.noYaku = vals.length && vals.every(v => v.ron.noYaku);
       }

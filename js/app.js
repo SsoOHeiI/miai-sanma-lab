@@ -5,7 +5,7 @@ import {
   emptyState, sanitizeState, migrateV1, validate, visibleTiles, fullHand, ranks, seatWind, estimateRemaining,
   SEAT_NAMES, WIND_JA, STATE_KEY, SLOTS_KEY, LEGACY_KEY,
 } from './state.js';
-import { RULE_FIELDS, AI_SUPPORT_TEXT, JANTAMA, loadRuleStore, saveRuleStore, allPresets, activeRules, normalizeRules, aiRuleWarnings, tileLimits } from './rules.js';
+import { settlement, RULE_FIELDS, AI_SUPPORT_TEXT, JANTAMA, loadRuleStore, saveRuleStore, allPresets, activeRules, normalizeRules, aiRuleWarnings, tileLimits } from './rules.js';
 import { discardOptions, callOptions, genbutsu } from './analysis.js';
 import { reconstruct, seatMap, parseEventsText, lastKyoku } from './mjai.js';
 import * as rec from './recorder.js';
@@ -112,8 +112,19 @@ function setTarget(t) {
   renderBoardTab();
 }
 
+function sourceDiscard(t) {
+  if(target.kind!=='meld' || mods.meldType==='ankan' || mods.meldFrom==null) return null;
+  const pool=state.players[mods.meldFrom].river.filter(r=>kindOf(r.t)===kindOf(t));
+  return pool.find(r=>r.calledBy===target.p) ?? pool.reverse().find(r=>r.calledBy==null);
+}
+function inputRemaining(t) {
+  if(target.kind==='river' && mods.calledBy!=null && state.players[mods.calledBy].melds.some(m=>m.from===target.p && m.tiles.includes(t)) &&
+    !state.players[target.p].river.some(r=>r.calledBy===mods.calledBy && kindOf(r.t)===kindOf(t))) return 1;
+  const left=remainingInfo(state.agari.ura)(t);
+  return left + Number(sourceDiscard(t)?.t===t && !(mods.meldType==='kakan' && target.kind==='meld' && state.players[target.p].melds.some(m=>m.type==='pon'&&kindOf(m.tiles[0])===kindOf(t))));
+}
 function addTile(t) {
-  const left = remainingInfo()(t);
+  const left = inputRemaining(t);
   if (left <= 0) { toast(label(t) + ' はもう残っていません'); return; }
   const me = state.players[0];
   commit(() => {
@@ -142,33 +153,36 @@ function addTile(t) {
 }
 
 function addMeld(t) {
-  const p = target.p, pl = state.players[p];
-  if (pl.melds.length >= 4) { toast('副露は4組まで'); return; }
-  const n = mods.meldType === 'pon' ? 3 : 4;
-  const k = kindOf(t);
-  const rem = remainingInfo();
-  const tiles = [t];
-  // 同種の残りから補う（通常牌→赤→金の順）
-  const variants = [baseOf(t), baseOf(t) + 'r', baseOf(t) + 'g'].filter(v => kindOf(v) === k && limitOf(v) > 0);
-  const used = { [t]: 1 };
-  for (let i = 1; i < n; i++) {
-    const v = variants.find(x => rem(x) - (used[x] || 0) > 0);
-    if (!v) { toast(label(t) + ' が足りません（見えている枚数を確認）'); return; }
-    tiles.push(v); used[v] = (used[v] || 0) + 1;
+  const p=target.p, pl=state.players[p], type=mods.meldType;
+  const base=baseOf(t), from=type==='ankan'?null:mods.meldFrom;
+  const prior=pl.melds.find(m=>m.type==='pon' && baseOf(m.tiles[0])===base);
+  if(type==='kakan' && prior) {
+    prior.type='kakan'; prior.tiles.push(t);
+    return;
   }
-  const from = mods.meldType === 'ankan' ? null : mods.meldFrom;
-  if (mods.meldType === 'kakan') {
-    // 加槓：既存のポンに1枚加える
-    const pon = pl.melds.find(m => m.type === 'pon' && kindOf(m.tiles[0]) === k);
-    if (pon) { pon.type = 'kakan'; pon.tiles.push(t); toast('ポンを加槓に変更しました'); return; }
+  if (pl.melds.length>=4) return toast('副露は4組まで');
+  const source=sourceDiscard(t);
+  const variants=/^5[ps]$/.test(base)?[base,base+'r',base+'g']:[base];
+  const vis=[...visibleTiles(state),...state.agari.ura];
+  if(source) vis.splice(vis.indexOf(source.t),1);
+  const tiles=source?[source.t]:[];
+  if (!source || source.t!==t) tiles.push(t);
+  const available=x=>limitOf(x)-vis.filter(y=>y===x).length-tiles.filter(y=>y===x).length;
+  while(tiles.length<(type==='pon'?3:4)) {
+    const next=variants.find(x=>available(x)>0);
+    if(!next) return toast(label(t)+' が足りません。鳴き元と残り枚数を確認してください');
+    tiles.push(next);
   }
-  pl.melds.push({ type: mods.meldType, tiles: sortTiles(tiles), from });
-  if (from != null) {
-    const src = state.players[from];
-    const last = [...src.river].reverse().find(r => kindOf(r.t) === k && r.calledBy == null);
-    if (last) { last.calledBy = p; toast(SEAT_NAMES[from] + 'の河の ' + label(last.t) + ' に「鳴かれ」印を付けました'); }
-    else toast(SEAT_NAMES[from] + 'の河に、鳴かれた ' + label(t) + ' を入力してください');
-  }
+  if(variants.some(x=>available(x)<0)) return toast('牌の残り枚数を確認してください');
+  pl.melds.push({type,tiles,from});
+  if(source) source.calledBy=p;
+  else if(from!=null) toast(SEAT_NAMES[from]+'の河にも「鳴かれた牌」を入力してください');
+}
+
+function unlinkMeld(m,p) {
+  if(m?.from==null) return;
+  const r=state.players[m.from].river.find(r=>r.calledBy===p && m.tiles.includes(r.t));
+  if(r) r.calledBy=null;
 }
 
 function removeLast() {
@@ -179,7 +193,7 @@ function removeLast() {
       case 'dora': state.table.dora.pop(); break;
       case 'ura': state.agari.ura.pop(); break;
       case 'river': { const pl = state.players[target.p]; const r = pl.river.pop(); if (r?.riichi) pl.riichi = false; break; }
-      case 'meld': state.players[target.p].melds.pop(); break;
+      case 'meld': unlinkMeld(state.players[target.p].melds.pop(),target.p); break;
       default: break;
     }
   });
@@ -192,7 +206,7 @@ function clearTarget() {
       case 'dora': state.table.dora = []; break;
       case 'ura': state.agari.ura = []; break;
       case 'river': state.players[target.p].river = []; state.players[target.p].riichi = false; break;
-      case 'meld': state.players[target.p].melds = []; break;
+      case 'meld': state.players[target.p].melds.forEach(m=>unlinkMeld(m,target.p)); state.players[target.p].melds = []; break;
       default: break;
     }
   });
@@ -214,7 +228,7 @@ async function editRiverTile(p, i) {
   commit(() => {
     if (v === 'tg') r.tsumogiri = !r.tsumogiri;
     if (v === 'riichi') { const on = !r.riichi; pl.river.forEach(x => { x.riichi = false; }); r.riichi = on; pl.riichi = on; }
-    if (v.startsWith('call')) { const q = Number(v.slice(4)); r.calledBy = r.calledBy === q ? null : q; }
+    if (v.startsWith('call')) { delete r.legacyCalled; const q = Number(v.slice(4)); r.calledBy = r.calledBy === q ? null : q; }
     if (v === 'left' && i > 0) [pl.river[i - 1], pl.river[i]] = [pl.river[i], pl.river[i - 1]];
     if (v === 'right' && i < pl.river.length - 1) [pl.river[i + 1], pl.river[i]] = [pl.river[i], pl.river[i + 1]];
     if (v === 'del') { if (r.riichi) pl.riichi = false; pl.river.splice(i, 1); }
@@ -234,14 +248,19 @@ async function editMeld(p, i) {
   if (!v) return;
   commit(() => {
     const pl = state.players[p];
-    if (v.startsWith('from')) m.from = Number(v.slice(4));
+    if (v.startsWith('from')) {
+      unlinkMeld(m,p); m.from=Number(v.slice(4));
+      const r=[...state.players[m.from].river].reverse().find(r=>r.calledBy==null && m.tiles.includes(r.t));
+      if(r) r.calledBy=p;
+    }
     if (v === 'kakan') {
       const rem = remainingInfo();
-      const add = [baseOf(m.tiles[0]), baseOf(m.tiles[0]) + 'r', baseOf(m.tiles[0]) + 'g'].find(x => limitOf(x) > 0 && rem(x) > 0);
+      const b=baseOf(m.tiles[0]);
+      const add = (/^5[ps]$/.test(b)?[b,b+'r',b+'g']:[b]).find(x => limitOf(x) > 0 && rem(x) > 0);
       if (!add) { toast('4枚目が残っていません'); return; }
       m.type = 'kakan'; m.tiles.push(add);
     }
-    if (v === 'del') pl.melds.splice(i, 1);
+    if (v === 'del') {unlinkMeld(m,p); pl.melds.splice(i, 1);}
   });
 }
 
@@ -385,7 +404,7 @@ function renderPalette() {
   }
   const rows = paletteTiles();
   const grid = el('div', { class: 'palette' }, rows.flat().map(t => {
-    const left = rem(t);
+    const left = inputRemaining(t);
     return tileEl(t, { onclick: () => onPalette(t), disabled: left <= 0, badge: left < 4 ? left : null, aria: label(t) + ' 残り' + left + '枚' });
   }));
   setChildren(wrap, 
@@ -426,7 +445,8 @@ function waitsEl(waits) {
 function valuesEl(vals, title) {
   if (!vals) return null;
   return el('div', { class: 'waits' }, el('b', {}, title), vals.map(v => el('span', { class: 'w' }, tileEl(v.tile, { dim: v.left === 0 }),
-    v.ron.error ? (v.ron.noYaku ? '役なし' : v.ron.error) : (v.ron.limit || v.ron.han + '翻' + v.ron.fu + '符') + ' ' + v.ron.ron,
+    '×'+v.left, v.furiten?'ロン不可':v.ron.error ? (v.ron.noYaku ? '役なし' : v.ron.error) : (v.ron.limit || v.ron.han + '翻' + v.ron.fu + '符') + ' ' + v.ron.ron,
+    v.tsumo?.text ? ' ツモ '+v.tsumo.text : null,
     v.furiten ? el('span', { class: 'pill red' }, 'フリテン') : null)));
 }
 
@@ -451,15 +471,15 @@ function renderSimple() {
           el('div', {}, el('div', { class: 'main' }, '打 ' + label(r.tile) + '　' + SH(r.shanten)), el('div', { class: 'meta' }, '受け入れ ' + r.total + '枚' + (g.length ? '・現物（' + g.map(q => SEAT_NAMES[q]).join('・') + '）' : '') + (r.furiten ? '・フリテン' : ''))),
           el('span', { class: 'pill' }, r.total + '枚'),
           waitsEl(r.waits),
-          r.values ? valuesEl(r.values.dama, 'ダマ（ロン）:') : null,
-          r.values?.riichi ? valuesEl(r.values.riichi, 'リーチ（ロン・裏なし）:') : null,
+          r.values ? valuesEl(r.values.dama, state.players[0].riichi?'リーチ中（裏なし）':'立直なし') : null,
+          r.values?.riichi ? valuesEl(r.values.riichi, 'リーチ（裏なし）') : null,
         );
       }));
       setChildren(box, 
         el('p', {}, '現在：', el('b', {}, SH(res.base)), state.players[0].riichi ? el('span', { class: 'pill warn' }, 'リーチ中（ツモ切りのみ可）') : null),
         list,
         res.extras.length ? el('div', {}, el('h3', {}, '北抜き・カン後の形'), el('div', { class: 'rank-list' }, res.extras.map(x => el('div', { class: 'cand' }, el('span', {}, ''), el('div', { class: 'main' }, x.label + '　' + SH(x.shanten)), el('span', { class: 'pill' }, x.total + '枚'), waitsEl(x.waits))))) : null,
-        el('p', { class: 'notice' }, '受け入れ枚数は自家から見えていない枚数（他家の手牌・山の区別なし）。点数は表示中のドラ・抜きドラ・赤を含み、一発・裏ドラ・ツモ・海底等は含みません。'),
+        el('p', { class: 'notice' }, '受け入れ枚数は自家から見えていない枚数（他家の手牌・山の区別なし）。点数は表示中のドラ・抜きドラ・赤を含み、一発・裏ドラ・海底・本場・供託等は含みません。リーチ後の暗槓可否は判定対象外です。'),
       );
       renderAgari(res.agari);
     } else {
@@ -533,7 +553,7 @@ async function installModel(file) {
 function modelGuide() {
   const official=aiState.cachedMeta?.digest===ai.RELEASE.digest;
   const input=el('input',{type:'file',accept:'.safetensors,application/octet-stream',hidden:true,onchange:e=>{
-    const file=e.target.files[0];e.target.value='';if(file)installModel(file);
+    const file=e.target.files[0];if(file)installModel(file).finally(()=>{e.target.value='';});
   }});
   return el('details',{class:'model-guide',open:!aiState.cachedMeta},
     el('summary',{},official?'三麻 2612 ・ SHA-256 確認済み':'公式三麻モデルの準備（初回のみ）'),
@@ -853,6 +873,15 @@ function miniPalette(onPick, rem) {
 }
 
 // ---------------- ルール ----------------
+function settlementView() {
+  const {oka,rows,net}=settlement(state.players.map(p=>p.score),ranks(state),rules);
+  return el('details',{},el('summary',{},'現在の持ち点で終局した場合の精算'),
+    el('p',{class:'notice'},'返し点 '+rules.returnPoints+'点 ・ オカ '+oka+' pt ・ 未回収の供託は除外。1,000点＝1 pt、同点は起家に近い順です。'),
+    el('table',{class:'data'},el('thead',{},el('tr',{},['順位','持ち点','ウマ','オカ','合計 pt'].map(x=>el('th',{},x)))),
+      el('tbody',{},rows.map((r,i)=>el('tr',{},[SEAT_NAMES[i]+' '+r.rank+'位',r.points,r.uma,r.bonus,r.total.toFixed(1)].map(x=>el('td',{},x)))))),
+    Math.abs(net)>.0001?el('p',{class:'warn'},'差し引き '+net.toFixed(1)+' pt。供託、持ち点の合計、ウマ、オカをご確認ください。'):null);
+}
+
 function renderRules() {
   const box = document.getElementById('rules-card');
   const presets = allPresets(ruleStore);
@@ -873,10 +902,11 @@ function renderRules() {
     return el('div', { style: { borderBottom: '1px solid var(--line)', padding: '6px 0' } }, el('label', { class: f.type === 'bool' ? 'row' : 'field' }, f.type === 'bool' ? [input, el('span', {}, f.label)] : [f.label, input]), badge);
   });
   setChildren(box, 
-    el('h2', {}, 'ルール設定'),
+    el('h2', {}, 'ルール設定'), settlementView(),
     el('div', { class: 'row' },
       el('select', { onchange: e => { ruleStore.activeId = e.target.value; saveRuleStore(ruleStore); rules = activeRules(ruleStore); renderRules(); renderBoardTab(); } }, presets.map(p => el('option', { value: p.id, selected: p.id === cur.id }, p.name))),
       el('button', { class: 'btn small', type: 'button', onclick: () => {
+        try { normalizeRules(draft); } catch(e) { toast(e.message); return; }
         const id = 'p' + Date.now().toString(36);
         ruleStore.presets.push({ ...normalizeRules(draft), id, name: cur.name.replace(/（.*）$/, '') + '（カスタム）', builtin: false, unverified: [] });
         ruleStore.activeId = id; saveRuleStore(ruleStore); rules = activeRules(ruleStore); renderRules(); renderBoardTab(); toast('プリセットを作成しました');
@@ -889,6 +919,7 @@ function renderRules() {
     editable ? el('label', { class: 'field' }, 'プリセット名', el('input', { value: draft.name, oninput: e => { draft.name = e.target.value; } })) : el('p', { class: 'notice' }, '標準プリセットは編集できません。「複製して新規作成」で変更できます。「要確認」は雀魂の公式資料で値を確認できなかった項目です。'),
     ...fields,
     editable ? el('button', { class: 'btn primary block', type: 'button', style: { marginTop: '10px' }, onclick: () => {
+      try { normalizeRules(draft); } catch(e) { toast(e.message); return; }
       const i = ruleStore.presets.findIndex(p => p.id === cur.id);
       ruleStore.presets[i] = { ...normalizeRules(draft), id: cur.id, name: draft.name || 'カスタム', builtin: false, unverified: [] };
       saveRuleStore(ruleStore); rules = activeRules(ruleStore); renderRules(); renderBoardTab(); toast('保存しました');
@@ -914,7 +945,8 @@ function renderData() {
     } }, '名前を付けて保存')),
     slots.length ? el('table', { class: 'data' }, el('tbody', {}, slots.map((s, i) => el('tr', {},
       el('td', {}, s.name, el('div', { class: 'notice' }, s.savedAt.slice(0, 16).replace('T', ' '))),
-      el('td', {}, el('button', { class: 'btn small', type: 'button', onclick: () => { commit(() => { state = sanitizeState(s.state); }); toast('読み込みました'); switchTab('board'); } }, '読込')),
+      el('td', {}, el('button', { class: 'btn small', type: 'button', onclick: () => { if(allPresets(ruleStore).some(p=>p.id===s.rulesId)) {ruleStore.activeId=s.rulesId;saveRuleStore(ruleStore);rules=activeRules(ruleStore);}
+        commit(() => { state = sanitizeState(s.state); }); toast('読み込みました'); switchTab('board'); } }, '読込')),
       el('td', {}, el('button', { class: 'btn small danger', type: 'button', onclick: async () => { if (await confirmDlg('削除', s.name + ' を削除します。', '削除')) { slots.splice(i, 1); saveSlots(slots); renderData(); } } }, '削除')),
     )))) : el('p', { class: 'notice' }, '保存した局面はありません。'),
     el('h3', {}, 'ファイル'),
@@ -956,7 +988,14 @@ async function importJson(e) {
   try {
     const d = JSON.parse(await f.text());
     let s;
-    if (d.app === 'miai-sanma-lab' && d.state) s = sanitizeState(d.state);
+    if (d.app === 'miai-sanma-lab' && d.state) {
+      s = sanitizeState(d.state);
+      if(d.rules && await confirmDlg('ルールも読み込む','ファイルのルールを新しいプリセットに保存しますか？ 閉じると現在のルールを使います。','読み込む')) {
+        const imported=normalizeRules({...d.rules,id:'p'+Date.now().toString(36),name:String(d.rules.name || '読込ルール'),builtin:false});
+        ruleStore.presets.push(imported); ruleStore.activeId=imported.id;
+        saveRuleStore(ruleStore);rules=activeRules(ruleStore);
+      }
+    }
     else if (d.version === 2 || d.players) s = sanitizeState(d);
     else s = migrateV1(d);
     commit(() => { state = s; });

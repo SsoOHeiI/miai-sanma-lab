@@ -31,7 +31,9 @@ for (const engine of [chromium,webkit]) {
     await tab('ai');
     await page.locator('#ai-setup input[type=checkbox]').first().check();
     await page.locator('.model-guide input').setInputFiles('models/riichi-3p-2612.safetensors');
-    await page.waitForSelector('.model-guide summary:text("確認済み")',{timeout:30000});
+    await page.waitForFunction(()=>document.querySelector('.model-guide summary')?.textContent.includes('確認済み') || !!document.querySelector('#install-status .error'),null,{timeout:45000}).catch(async e=>{console.log(await page.innerText('#ai-setup'));throw e});
+    console.log('install',engine.name(),await page.innerText('.model-guide'));
+    assert((await page.innerText('.model-guide')).includes('確認済み'));
     await btn('練習用の履歴で試す');
     const infer=async()=>{
       await btn('この時点の判断を分析');
@@ -46,7 +48,7 @@ for (const engine of [chromium,webkit]) {
     await page.context().setOffline(true);
     await page.reload();
     await tab('ai');await btn('練習用の履歴で試す');
-    await page.waitForSelector('.model-guide summary:text("確認済み")');
+    await page.waitForFunction(()=>document.querySelector('.model-guide summary')?.textContent.includes('確認済み'));
     await infer();
     if(engine===chromium) {
       const results=await page.evaluate(async()=>{

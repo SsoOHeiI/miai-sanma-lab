@@ -49,7 +49,7 @@ export const fullHand = s => (s.tsumo ? [...s.hand, s.tsumo] : s.hand.slice());
 export function visibleTiles(s) {
   const out = [...fullHand(s), ...s.table.dora];
   s.players.forEach((pl, p) => {
-    for (const r of pl.river) if (r.calledBy == null) out.push(r.t);
+    for (const r of pl.river) if (r.calledBy == null || !s.players[r.calledBy]?.melds.some(m=>m.from===p && m.type!=='ankan' && m.tiles.includes(r.t))) out.push(r.t);
     for (const m of pl.melds) out.push(...m.tiles);
     for (let i = 0; i < pl.nuki; i++) out.push('N');
   });
@@ -72,6 +72,7 @@ export function validate(s, rules) {
   }
   for (const base of ['5p', '5s']) {
     const special = (lim[base + 'r'] || 0) + (lim[base + 'g'] || 0);
+    if (tiles.filter(t=>t===base).length > 4-special) errors.push('通常の'+label(base)+'は'+(4-special)+'枚までです');
     if (special > 4) errors.push(label(base) + ' の赤・金の合計が4枚を超えています');
   }
   s.players.forEach((pl, p) => {
@@ -84,7 +85,12 @@ export function validate(s, rules) {
       const marked = pl.river.filter(r => r.calledBy === q).length;
       if (marked !== fromP) warnings.push(SEAT_NAMES[p] + 'の河で' + SEAT_NAMES[q] + 'に鳴かれた牌（' + marked + '枚）と、' + SEAT_NAMES[q] + 'の副露（' + SEAT_NAMES[p] + 'から' + fromP + '組）が一致しません');
     }
-    if (calledCount > 4) errors.push(SEAT_NAMES[p] + ' の鳴かれた牌が多すぎます');
+    if (pl.nuki && !rules.nukiEnabled) errors.push('北抜きなしの設定です。北抜き数かルールを変更してください');
+    for (const m of pl.melds) {
+      if (!m.tiles.every(x=>kindOf(x)===kindOf(m.tiles[0])) || m.from===p) errors.push(SEAT_NAMES[p]+'の副露の構成・相手を確認してください');
+    }
+    for(const r of pl.river) if(r.calledBy!=null && !s.players[r.calledBy]?.melds.some(m=>m.from===p && m.type!=='ankan' && m.tiles.includes(r.t))) warnings.push(SEAT_NAMES[p]+'の鳴かれた'+label(r.t)+'に対応する副露がありません');
+    if (calledCount > 8) errors.push(SEAT_NAMES[p] + ' の鳴かれた牌が多すぎます');
     const riichiMarks = pl.river.filter(r => r.riichi).length;
     if (riichiMarks > 1) errors.push(SEAT_NAMES[p] + ' のリーチ宣言牌が複数あります');
     if (pl.riichi && riichiMarks === 0) warnings.push(SEAT_NAMES[p] + ' はリーチ中ですが宣言牌が未指定です');
@@ -104,11 +110,11 @@ export function estimateRemaining(s) {
   let draws = 0;
   s.players.forEach((pl, p) => {
     // 打牌数 ≒ ツモ数（鳴いた後の打牌はツモなし）。北抜き・カンの嶺上ツモも山を減らす。
-    const calls = pl.melds.filter(m => m.type === 'pon' || m.type === 'minkan').length;
+    const calls = pl.melds.filter(m => m.type === 'pon' || m.type === 'minkan' || m.type === 'kakan').length;
     draws += pl.river.length - calls + pl.nuki + pl.melds.filter(m => m.type !== 'pon').length;
   });
   if (s.tsumo) draws += 1;
-  return Math.max(0, 55 - draws);
+  return Math.min(55,Math.max(0, 55 - draws));
 }
 
 function migrateTiles(str) {
@@ -132,7 +138,7 @@ export function migrateV1(v1) {
   // v0.1 の players 配列: 0=自家, 1=下家, 2=上家
   for (const p of [0, 1, 2]) {
     const pl = s.players[p];
-    pl.score = Number(v1['score' + p]) || 35000;
+    pl.score = Number(v1['score' + p] ?? 35000);
     pl.nuki = Number(v1['north' + p]) || 0;
     pl.riichi = Boolean(v1['reach' + p]);
     pl.river = parseLegacy(v1['river' + p] || '').map(x => (typeof x === 'string' ? { t: x, tsumogiri: false, riichi: false, calledBy: null } : { t: x.tile, tsumogiri: false, riichi: false, calledBy: -1 }));
@@ -143,6 +149,7 @@ export function migrateV1(v1) {
   }
   // v0.1 では鳴いた相手が不明。calledBy=-1（不明）を null に戻し警告で知らせる
   for (const pl of s.players) for (const r of pl.river) if (r.calledBy === -1) r.calledBy = null, r.legacyCalled = true;
+  if (s.hand.length === 14 - 3*s.players[0].melds.length) s.tsumo=s.hand.pop();
   if (v1.phase === 'call') {
     s.analysis.phase = 'call';
     s.analysis.callTile = migrateTiles(v1.calltile)[0] || null;
@@ -169,7 +176,7 @@ export function sanitizeState(raw) {
     d.score = Number.isFinite(Number(pl.score)) ? Number(pl.score) : 35000;
     d.riichi = Boolean(pl.riichi);
     d.nuki = clampInt(pl.nuki, 0, 4, 0);
-    d.river = (pl.river || []).filter(r => r && isValidTile(r.t)).map(r => ({ t: r.t, tsumogiri: Boolean(r.tsumogiri), riichi: Boolean(r.riichi), calledBy: [0, 1, 2].includes(r.calledBy) ? r.calledBy : null }));
+    d.river = (pl.river || []).filter(r => r && isValidTile(r.t)).map(r => ({ t: r.t, legacyCalled:Boolean(r.legacyCalled), tsumogiri: Boolean(r.tsumogiri), riichi: Boolean(r.riichi), calledBy: [0, 1, 2].includes(r.calledBy) ? r.calledBy : null }));
     d.melds = (pl.melds || []).filter(m => m && ['pon', 'minkan', 'ankan', 'kakan'].includes(m.type)).map(m => ({ type: m.type, tiles: tileList(m.tiles), from: [0, 1, 2].includes(m.from) ? m.from : null })).filter(m => m.tiles.length === (m.type === 'pon' ? 3 : 4));
   });
   const a = raw.analysis || {};
