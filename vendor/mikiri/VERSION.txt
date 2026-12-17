@@ -1,0 +1,4 @@
+source: https://github.com/nanomena/mikiri
+commit: b60a57b7db9b3b7c559ee2616c01f5b613d0826f
+built: 2026-12-17 (tsc 5.7.3 + Emscripten 7.0.5, em++; build_wasm.sh flags unchanged except linker driver)
+files: bindings/web/dist + wgsl, no modifications
