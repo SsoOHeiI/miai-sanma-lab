@@ -762,7 +762,7 @@ function recorderUi() {
       miniPalette(t => { if (hp.length < 13) { hp.push(t); aiState.recordingHaipai = sortTiles(hp); renderAiHistory(); } }, rem),
       el('div', { class: 'row' },
         el('button', { class: 'btn small', type: 'button', onclick: () => { aiState.recordingHaipai = []; renderAiHistory(); } }, 'クリア'),
-        el('button', { class: 'btn primary', type: 'button', disabled: hp.length !== 13 || !state.table.dora.length, onclick: () => { aiState.recording = rec.newRecording(state, hp, map); saveRecording(); renderAiHistory(); } }, 'この配牌で記録開始')),
+        el('button', { class: 'btn primary', type: 'button', disabled: hp.length !== 13 || !state.table.dora.length, onclick: () => { try {aiState.recording = privateLog(rec.newRecording(state, hp, map),map.self);} catch(e){toast(e.message);return;} saveRecording(); renderAiHistory(); } }, 'この配牌で記録開始')),
       !state.table.dora.length ? el('p', { class: 'warn' }, '局面タブでドラ表示牌（1枚目）を入力してください。') : null,
     );
     return out;
@@ -772,7 +772,14 @@ function recorderUi() {
   const st = act.st;
   const S = st.self;
   const relName = a => SEAT_NAMES[(a - S + 3) % 3];
-  const set = evs => { aiState.recording = evs; saveRecording(); renderAiHistory(); };
+  const set = evs => {
+    try { if(evs.length>events.length) privateLog(evs,S); }
+    catch(e) { toast(e.message); return; }
+    aiState.recording = evs;
+    aiState.recMods.reach=false;
+    aiState.recMods.kan=false;
+    saveRecording(); renderAiHistory();
+  };
   const guard = fn => { try { fn(); } catch (e) { toast(e.message); } };
   out.push(el('p', {}, el('b', {}, '手番：' + relName(st.turn)), '　', {
     draw: 'ツモ待ち', act: '打牌待ち', actAfterCall: '鳴き後の打牌待ち', rinshan: '嶺上ツモ待ち', claim: relName(st.lastDahai?.actor) + 'の打牌 ' + label(st.lastDahai?.pai) + ' に対する鳴き待ち',
@@ -791,7 +798,8 @@ function recorderUi() {
   const oppTurn = st.turn !== S && st.stage !== 'claim';
   const claimNext = st.stage === 'claim' ? (st.lastDahai.actor + 1) % 3 : null;
   const pick = t => guard(() => {
-    if (st.needDora) { set([...events, { type: 'dora', dora_marker: t }]); return; }
+    if (st.needDora) { set([...events, { type: 'dora', dora_marker: t.replace(/g$/,'') }]); return; }
+    if (aiState.recMods.kan) {set(rec.appendKan(events,nextActor,t)); return;}
     if (selfDraw) { set(rec.appendDraw(events, S, t)); return; }
     if (st.stage === 'claim' && claimNext === S) { set(rec.appendDraw(rec.passClaim(events).events, S, t)); return; }
     const actor = st.stage === 'claim' ? claimNext : st.turn;
@@ -800,9 +808,9 @@ function recorderUi() {
     aiState.recMods.reach = false;
   });
   const nextActor = st.stage === 'claim' ? claimNext : st.turn;
-  out.push(el('p', { class: 'notice' }, st.needDora ? 'パレット：ドラ表示牌' : nextActor === S && (selfDraw || st.stage === 'claim') ? 'パレット：自家のツモ牌' : nextActor !== S ? 'パレット：' + relName(nextActor) + 'の捨て牌' : ''));
+  out.push(el('p', { class: 'notice' }, st.needDora ? 'パレット：ドラ表示牌' : aiState.recMods.kan ? 'パレット：'+relName(nextActor)+'の暗槓牌' : nextActor === S && (selfDraw || st.stage === 'claim') ? 'パレット：自家のツモ牌' : nextActor !== S ? 'パレット：' + relName(nextActor) + 'の捨て牌' : ''));
   out.push(el('div', { class: 'row' },
-    el('button', { class: 'chip' + (aiState.recMods.tsumogiri ? ' on' : ''), type: 'button', onclick: () => { aiState.recMods.tsumogiri = !aiState.recMods.tsumogiri; renderAiHistory(); } }, '他家ツモ切り'),
+    el('button', { class: 'chip' + (aiState.recMods.tsumogiri ? ' on' : ''), type: 'button', onclick: () => { aiState.recMods.tsumogiri = !aiState.recMods.tsumogiri; renderAiHistory(); } }, 'ツモ切り（同牌時も）'),
     el('button', { class: 'chip' + (aiState.recMods.reach ? ' on' : ''), type: 'button', onclick: () => { aiState.recMods.reach = !aiState.recMods.reach; renderAiHistory(); } }, '次の打牌でリーチ'),
   ));
   out.push(miniPalette(pick, () => 4));
@@ -811,14 +819,26 @@ function recorderUi() {
   if (st.stage === 'claim') {
     const from = st.lastDahai.actor, k = kindOf(st.lastDahai.pai);
     for (const a of [0, 1, 2].filter(x => x !== from)) {
-      const isSelf = a === S;
-      const inHand = st.hand.filter(x => kindOf(x) === k);
-      if (!isSelf || inHand.length >= 2) btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => guard(() => set(rec.appendCall(events, 'pon', a, isSelf ? inHand.slice(0, 2) : [baseOf(st.lastDahai.pai), baseOf(st.lastDahai.pai)]))) }, relName(a) + 'がポン'));
-      if (!isSelf || inHand.length >= 3) btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => guard(() => set(rec.appendCall(events, 'daiminkan', a, isSelf ? inHand.slice(0, 3) : [1, 2, 3].map(() => baseOf(st.lastDahai.pai))))) }, relName(a) + 'が明槓'));
+      for (const type of ['pon','daiminkan']) {
+        const choices=rec.callVariants(events,a,type);
+        for (const tiles of choices) {
+          const next=rec.appendCall(events,type,a,tiles);
+          try { privateLog(next,S); } catch { continue; }
+          const detail=choices.length>1 ? (tiles.some(isRed)?'（赤あり）':'（赤なし）') : '';
+          btns.push(el('button',{class:'btn small',type:'button',onclick:()=>set(next)},relName(a)+(type==='pon'?'がポン':'が明槓')+detail));
+        }
+      }
     }
   }
   const actor = st.stage === 'claim' ? claimNext : st.turn;
-  const actorCanAct = st.stage !== 'claim' || actor !== S;
+  const actorCanAct = !st.needDora && st.stage!=='actAfterCall' && (actor!==S || st.stage==='act');
+  if (actorCanAct && actor!==S) {
+    btns.push(el('button',{class:'chip'+(aiState.recMods.kan?' on':''),type:'button',onclick:()=>{
+      aiState.recMods.kan=!aiState.recMods.kan;renderAiHistory();
+    }},relName(actor)+'の暗槓牌を選ぶ'));
+    for(const k of st.pons[actor]) btns.push(el('button',{class:'btn small',type:'button',
+      onclick:()=>guard(()=>set(rec.appendKan(events,actor,kindToTile(k),true)))},relName(actor)+' 加槓 '+label(kindToTile(k))));
+  }
   if (rules.nukiEnabled && actorCanAct) {
     if (actor !== S || st.hand.includes('N')) btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => guard(() => {
       let evs = events;
@@ -832,12 +852,16 @@ function recorderUi() {
   if (actor === S && ['act'].includes(st.stage)) {
     const c = counts34(st.hand);
     SANMA_KINDS.filter(k => c[k] === 4).forEach(k => btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => set([...events, { type: 'ankan', actor: S, consumed: st.hand.filter(x => kindOf(x) === k) }]) }, '自家 暗槓 ' + label(kindToTile(k)))));
-    st.pons[S].forEach(k => { const t = st.hand.find(x => kindOf(x) === k); if (t) btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => set([...events, { type: 'kakan', actor: S, pai: t, consumed: [1, 2, 3].map(() => baseOf(t)) }]) }, '自家 加槓 ' + label(t))); });
+    st.pons[S].forEach(k => { const t = st.hand.find(x => kindOf(x) === k); if (t) btns.push(el('button', { class: 'btn small', type: 'button', onclick: () => guard(()=>set(rec.appendKan(events,S,t,true))) }, '自家 加槓 ' + label(t))); });
   }
   if (btns.length) out.push(el('div', { class: 'row', style: { marginTop: '6px' } }, btns));
   out.push(el('div', { class: 'row', style: { marginTop: '6px' } },
-    el('button', { class: 'btn small', type: 'button', disabled: events.length <= 2, onclick: () => set(events.slice(0, -1)) }, '1つ戻す'),
+    el('button', { class: 'btn small', type: 'button', disabled: events.length <= 2, onclick: () => set(rec.undoAction(events)) }, '1つ戻す'),
     el('button', { class: 'btn small danger', type: 'button', onclick: async () => { if (await confirmDlg('記録を破棄', '記録中の履歴を削除します。', '破棄')) { aiState.recording = null; saveRecording(); renderAiHistory(); } } }, '記録を破棄'),
+    el('button',{class:'btn small',type:'button',onclick:()=>{
+      const url=URL.createObjectURL(new Blob([events.map(x=>JSON.stringify(x)).join('\n')],{type:'application/x-ndjson'}));
+      const link=el('a',{href:url,download:'sanma-hand.jsonl'});document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);
+    }},'MJAIを書き出す'),
     el('button', { class: 'btn small', type: 'button', onclick: () => { aiState.mjaiText = events.map(e => JSON.stringify(e)).join('\n'); aiState.mjaiSeat = S; aiState.mode = 'mjai'; renderAiHistory(); } }, 'MJAIとして編集'),
   ));
   out.push(el('div', { class: 'rec-log' }, events.slice(2).map((e, i) => el('div', {}, (i + 1) + '. ' + describeEvent(e, S)))));
@@ -1029,7 +1053,7 @@ function switchTab(name) {
   for (const t of ['board', 'simple', 'ai', 'rules', 'data']) document.getElementById('tab-' + t).hidden = t !== name;
   if (name === 'board') renderBoardTab();
   if (name === 'simple') renderSimple();
-  if (name === 'ai') { renderAiSetup(); renderAiHistory(); }
+  if (name === 'ai' && !aiState.running && !aiState.installing) { renderAiSetup(); renderAiHistory(); }
   if (name === 'rules') renderRules();
   if (name === 'data') renderData();
   window.scrollTo({ top: 0 });

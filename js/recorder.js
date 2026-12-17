@@ -109,7 +109,16 @@ export function appendDiscard(events, actor, pai, { tsumogiri = false, reach = f
     if (actor !== st2.self) out = appendDraw(out, actor, null);
     else throw new Error('自家のツモ牌を先に選んでください');
   }
-  if (st2.stage === 'rinshan') out = appendDraw(out, actor, null);
+  if (st2.stage === 'rinshan') {
+    if(actor===st2.self) throw Error('自家の補充牌を先に選んでください');
+    out = appendDraw(out, actor, null);
+  }
+  if (st2.stage==='actAfterCall') tsumogiri=false;
+  if (st2.riichi[actor]) {
+    if(actor===st2.self && st2.drawn!==pai) throw Error('リーチ後の打牌はツモ切りです');
+    tsumogiri=true;
+  }
+  if(reach && (st2.riichi[actor] || events.some(e=>e.actor===actor && ['pon','daiminkan','kakan'].includes(e.type)))) throw Error('この手番ではリーチできません');
   out = [...out];
   if (reach) out.push({ type: 'reach', actor });
   out.push({ type: 'dahai', actor, pai: toMjai(pai), tsumogiri: Boolean(tsumogiri) });
@@ -118,10 +127,60 @@ export function appendDiscard(events, actor, pai, { tsumogiri = false, reach = f
 
 export function appendCall(events, type, actor, consumed) {
   const st = replay(events);
+  if(st.riichi[actor]) throw Error('リーチ後は鳴けません');
   if (st.stage !== 'claim' || !st.lastDahai) throw new Error('直前の打牌がありません');
   if (st.lastDahai.actor === actor) throw new Error('自分の捨て牌は鳴けません');
   const out = events.slice();
   if (st.lastDahai.reach) out.push({ type: 'reach_accepted', actor: st.lastDahai.actor });
   out.push({ type, actor, target: st.lastDahai.actor, pai: st.lastDahai.pai, consumed: consumed.map(toMjai) });
+  return out;
+}
+
+// MJAI 3p has exactly one red five per suit.
+export function fourOf(t) {
+  const base=t.replace(/[rg]$/,'');
+  return [base,base,base,/^5[ps]$/.test(base)?base+'r':base];
+}
+
+export function callVariants(events, actor, type) {
+  const st=replay(events);
+  if(st.stage!=='claim'||actor===st.lastDahai.actor||st.riichi[actor]) return [];
+  const called=st.lastDahai.pai;
+  const pool=fourOf(called);
+  pool.splice(pool.indexOf(called),1);
+  const options=type==='pon' ? pool.map((_,i)=>pool.filter((_,j)=>j!==i)) : [pool];
+  return [...new Map(options.map(a=>[a.join(','),a])).values()].filter(a=>{
+    if(actor!==st.self) return true;
+    const h=st.hand.slice();
+    return a.every(t=>{const i=h.indexOf(t);if(i<0)return false;h.splice(i,1);return true;});
+  });
+}
+
+export function appendKan(events,actor,tile,added=false) {
+  const st=replay(events);
+  if(st.needDora || st.stage==='actAfterCall') throw Error('この時点ではカンできません');
+  const next=st.stage==='claim'?(st.lastDahai.actor+1)%3:st.turn;
+  if(actor!==next) throw Error('手番を確認してください');
+  let out=st.stage==='claim'?passClaim(events).events:events.slice();
+  if(st.stage!=='act') {
+    if(actor===st.self) throw Error('自家のツモを先に入力してください');
+    out=appendDraw(out,actor,null);
+  }
+  const pool=fourOf(tile);
+  if(!added) return [...out,{type:'ankan',actor,consumed:pool}];
+  const pon=events.find(e=>e.actor===actor && e.type==='pon' && kindOf(e.pai)===kindOf(tile));
+  if(!pon || !st.pons[actor].includes(kindOf(tile))) throw Error('対応するポンがありません');
+  const consumed=[pon.pai,...pon.consumed];
+  for(const t of consumed)pool.splice(pool.indexOf(t),1);
+  return [...out,{type:'kakan',actor,pai:pool[0],consumed}];
+}
+
+export function undoAction(events) {
+  const out=events.slice();
+  if(out.length<=2) return out;
+  const last=out.pop();
+  if(last.type==='dahai' && out.at(-1)?.type==='reach') out.pop();
+  if(out.at(-1)?.type==='tsumo' && out.at(-1).pai==='?' && out.at(-1).actor===last.actor) out.pop();
+  if(out.at(-1)?.type==='reach_accepted') out.pop();
   return out;
 }

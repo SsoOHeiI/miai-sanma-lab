@@ -1,7 +1,12 @@
 import {chromium,webkit} from 'playwright';
 import assert from 'node:assert/strict';
-const base='http://127.0.0.1:8111/';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
 for (const engine of [chromium,webkit]) {
+  const port=engine===chromium ? 8111 : 8112;
+  const base='http://127.0.0.1:'+port+'/';
+  const server=spawn('python3',['-u','-m','http.server',String(port),'--bind','127.0.0.1']);
+  await once(server.stdout,'data');
   const browser=await engine.launch();
   const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
   const errors=[];
@@ -45,7 +50,13 @@ for (const engine of [chromium,webkit]) {
     await btn('局全体の自家の判断を分析');
     await page.waitForSelector('#ai-result .cand, #ai-result .error',{timeout:60000});
     assert(await page.locator('#ai-result .cand').count()>0);
-    await page.context().setOffline(true);
+    await page.reload();
+    await page.waitForSelector('#palette .tile');
+    await page.waitForFunction(()=>!!navigator.serviceWorker.controller);
+    console.log('SW control',engine.name(),await page.evaluate(async()=>[navigator.serviceWorker.controller.scriptURL,(await (await caches.open('sanma-lab-v0.2.1')).keys()).length]));
+    // Stop the actual HTTP origin; WebKit's simulated offline mode can abort navigation before SW dispatch.
+    server.kill();await once(server,'exit');
+    if(engine===chromium) await page.context().setOffline(true);
     await page.reload();
     await tab('ai');await btn('練習用の履歴で試す');
     await page.waitForFunction(()=>document.querySelector('.model-guide summary')?.textContent.includes('確認済み'));
@@ -66,5 +77,5 @@ for (const engine of [chromium,webkit]) {
       assert(results.every(r=>r[1]==='wasm'&&r[2]==='riichi_3p'&&Number.isFinite(r[4])));
     }
     assert.deepEqual(errors,[]);
-  } finally {await browser.close()}
+  } finally {if(!server.killed)server.kill();await browser.close()}
 }

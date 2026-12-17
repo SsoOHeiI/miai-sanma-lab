@@ -49,3 +49,29 @@ test('v0.1の0点と末尾のツモ牌を保持',()=>{
  const s=migrateV1({hand:'12345678p23477sN',score0:'0'});
  assert.equal(s.players[0].score,0);assert.equal(s.tsumo,'N');
 });
+
+import {callVariants,appendCall,appendKan,appendDiscard,undoAction} from '../js/recorder.js';
+test('他家の暗槓と赤五1枚を記録・操作ごとに取り消し',()=>{
+ const log=practiceLog().slice(0,2);
+ log[1].oya=1;
+ const kan=appendKan(log,1,'5s');
+ assert.deepEqual(kan.at(-1).consumed,['5s','5s','5s','5sr']);
+ assert.deepEqual(undoAction(kan),log);
+ assert.equal(privateLog(kan,0).at(-1).actor,1);
+});
+test('ポンに含めた赤五を加槓で保持',()=>{
+ const log=practiceLog().slice(0,2);
+ log[1].oya=1;
+ const discard=appendDiscard(log,1,'5s');
+ const options=callVariants(discard,2,'pon');
+ assert.equal(options.length,2);
+ const pon=appendCall(discard,'pon',2,options.find(a=>a.includes('5sr')));
+ assert.throws(()=>appendKan(pon,2,'5s',true));
+ const turn=[...pon,{type:'dahai',actor:2,pai:'P',tsumogiri:false},{type:'tsumo',actor:2,pai:'?'}];
+ const added=appendKan(turn,2,'5s',true).at(-1);
+ assert.equal(added.pai,'5s');assert(added.consumed.includes('5sr'));
+});
+test('リーチ宣言と打牌をまとめて戻す',()=>{
+ const log=practiceLog();
+ assert.deepEqual(undoAction(appendDiscard(log,0,'N',{reach:true,tsumogiri:true})),log);
+});

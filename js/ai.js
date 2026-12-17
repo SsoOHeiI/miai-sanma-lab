@@ -138,20 +138,30 @@ export async function ensureClient(opts) {
 
 function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
 
-export async function analyze(events, opts) {
-  const c = await ensureClient(opts);
-  opts.onProgress?.('推論中…', null);
-  await c.resetHand();
-  const result = await c.feed(events, { withOutcome: Boolean(c.manifest?.outcome) });
-  return { result, backend: c.backend, manifest: c.manifest, fallbackReason: c.fallbackReason };
+// GPU initialization and the first submission can fail independently.
+async function evaluate(events,opts,all) {
+  let c=await ensureClient(opts);
+  const run=async()=>{
+    await c.resetHand();
+    const options={withOutcome:Boolean(c.manifest?.outcome)};
+    const data=all
+      ? {results:await c.analyzeLog(events,{...options,onProgress:(a,b)=>opts.onProgress?.('履歴を分析中 '+a+'/'+b,b?a/b:null)})}
+      : {result:await c.feed(events,options)};
+    return {...data,backend:c.backend,manifest:c.manifest,fallbackReason:c.fallbackReason};
+  };
+  opts.onProgress?.('推論中…',null);
+  try {return await run();}
+  catch(error) {
+    if(c.backend!=='webgpu') throw error;
+    opts.onProgress?.('WebGPUで中断。WebAssemblyで再試行中…',null);
+    await closeClient();
+    c=await ensureClient({...opts,backend:'wasm'});
+    return {...await run(),fallbackReason:error.message};
+  }
 }
 
-export async function analyzeAll(events, opts) {
-  const c = await ensureClient(opts);
-  await c.resetHand();
-  const results = await c.analyzeLog(events, { withOutcome: Boolean(c.manifest?.outcome), onProgress: (a, b) => opts.onProgress?.('履歴を分析中 ' + a + '/' + b, b ? a / b : null) });
-  return { results, backend: c.backend, manifest: c.manifest };
-}
+export const analyze=(events,opts)=>evaluate(events,opts,false);
+export const analyzeAll=(events,opts)=>evaluate(events,opts,true);
 
 // ---------- 表示用の変換 ----------
 export function actionLabel(m, rawLabel) {
