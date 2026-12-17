@@ -11,7 +11,8 @@ import { reconstruct, seatMap, parseEventsText, lastKyoku } from './mjai.js';
 import * as rec from './recorder.js';
 import * as ai from './ai.js';
 
-export const VERSION = '0.2.0';
+import { privateLog, responseAt, matchesMove, practiceLog } from './review.js';
+export const VERSION = '0.2.1';
 
 // ---------------- 状態 ----------------
 let state = loadState();
@@ -27,7 +28,7 @@ const aiState = {
   agreed: localStorage.getItem('sanmalab-ai-agreed') === '1',
   source: 'cache', file: null, url: localStorage.getItem('sanmalab-model-url') || '', sha: localStorage.getItem('sanmalab-model-sha') || '',
   backend: 'auto', bot: localStorage.getItem('sanmalab-bot') || 'B', saveToCache: true,
-  mode: 'estimate', mjaiText: '', mjaiSeat: 0, recording: loadRecording(), recordingHaipai: [], recMods: { tsumogiri: false, reach: false },
+  mode: 'record', installing: false, mjaiText: '', mjaiSeat: 0, recording: loadRecording(), recordingHaipai: [], recMods: { tsumogiri: false, reach: false },
   estimate: null, cachedMeta: null, running: false,
 };
 
@@ -509,6 +510,41 @@ function aiOpts(seat) {
   };
 }
 
+async function installModel(file) {
+  if (!aiState.agreed) return toast('利用条件の確認にチェックしてください');
+  if (aiState.running || aiState.installing) return toast('処理の完了をお待ちください');
+  const box = document.getElementById('install-status');
+  const bar = el('progress', { max: 1 });
+  const msg = el('p', {}, '公式ファイルを確認しています…');
+  const controller = new AbortController();
+  setChildren(box, msg, bar, el('button',{type:'button',class:'btn small',onclick:()=>controller.abort()},'中止'));
+  aiState.installing = true;
+  try {
+    if (file && file.size !== ai.RELEASE.size) throw Error('公式の三麻ファイルは50,796,808バイトです。別のファイルが選択されています。');
+    await ai.installOfficial(file, (m,r) => {msg.textContent=m;bar.value=r;}, controller.signal);
+    aiState.source = 'cache';
+    toast('公式モデルを照合し、端末に保存しました');
+    await renderAiSetup();
+  } catch(e) {
+    setChildren(box, el('p',{class:'error'},controller.signal.aborted?'取得を中止しました':e.message+' 公式配布ファイルと空き容量を確認してください。'));
+  } finally { aiState.installing=false; }
+}
+
+function modelGuide() {
+  const official=aiState.cachedMeta?.digest===ai.RELEASE.digest;
+  const input=el('input',{type:'file',accept:'.safetensors,application/octet-stream',hidden:true,onchange:e=>{
+    const file=e.target.files[0];e.target.value='';if(file)installModel(file);
+  }});
+  return el('details',{class:'model-guide',open:!aiState.cachedMeta},
+    el('summary',{},official?'三麻 2612 ・ SHA-256 確認済み':'公式三麻モデルの準備（初回のみ）'),
+    el('p',{},'Miai Mahjong by nanomena ・ 未改変 ・ 48.4 MiB'),
+    el('p',{class:'notice'},'① 公式ファイルを保存し、② で同じファイルを選びます。iPhoneでは「ファイル」内の「ダウンロード」を確認してください。'),
+    el('div',{class:'row'}, el('a',{class:'btn',href:ai.RELEASE.download,rel:'noreferrer',target:'_blank'},'① 公式からダウンロード'),
+      input,el('button',{type:'button',class:'btn primary',onclick:()=>aiState.agreed?input.click():toast('利用条件の確認にチェックしてください')},'② 照合して端末に保存')),
+    document.querySelector('meta[name="bundled-3p"]') ? el('button',{type:'button',class:'btn primary',onclick:()=>installModel(null)},'同梱モデルを取得・保存') : null,
+    el('div',{id:'install-status','aria-live':'polite'}));
+}
+
 async function renderAiSetup() {
   const box = document.getElementById('ai-setup');
   aiState.cachedMeta = await ai.cachedModelMeta();
@@ -518,12 +554,13 @@ async function renderAiSetup() {
   const radio = (v, text) => el('label', { class: 'chip' + (aiState.source === v ? ' on' : '') }, el('input', { type: 'radio', name: 'src', style: { display: 'none' }, checked: aiState.source === v, onchange: () => { aiState.source = v; renderAiSetup(); } }), text);
   setChildren(box, 
     el('h2', {}, 'Miai 三麻モデル'),
-    el('p', { class: 'notice' }, '推論エンジン Mikiri（MIT License）の公式 Web SDK を同梱しています（', el('a', { href: 'vendor/mikiri/VERSION.txt', target: '_blank' }, 'ビルド情報'), '）。学習済みモデルは同梱していません。三麻用パッケージ（riichi_3p / riichi-3p-2612）を端末から選ぶか、URLを指定してください。推論はすべてこの端末内で行い、局面やモデルを外部に送信しません。'),
+    el('p',{class:'notice'},'対局後の検討専用。局面・履歴は端末内で処理します。',el('a',{href:'vendor/mikiri/LICENSE',target:'_blank'},'Mikiri SDK（MIT）'),' ／ ',el('a',{href:'models/MODEL-LICENSE.txt',target:'_blank'},'Miai Model License 1.0'),' ／ ',el('a',{href:'https://riichi.miai.moe/',target:'_blank',rel:'noreferrer'},'Miai Mahjong by nanomena')),
     el('label', { class: 'row', style: { margin: '6px 0' } }, el('input', { type: 'checkbox', checked: aiState.agreed, onchange: e => { aiState.agreed = e.target.checked; localStorage.setItem('sanmalab-ai-agreed', e.target.checked ? '1' : '0'); } }),
       el('span', { class: 'notice', style: { flex: '1', minWidth: '0' } }, 'Mikiri の MIT ライセンスと、モデル重みの配布元が定める利用条件（重みは SDK とは別の条件で配布）を確認し、それに従って使用します。')),
+    modelGuide(),
     el('div', { class: 'row' }, radio('cache', '保存済みモデル'), radio('file', '端末のファイル'), radio('url', 'URL')),
     aiState.source === 'cache' ? el('p', {}, aiState.cachedMeta ? ['保存済み：', el('b', {}, aiState.cachedMeta.name), '（' + (aiState.cachedMeta.size / 1048576).toFixed(1) + ' MB、' + aiState.cachedMeta.savedAt.slice(0, 10) + '）',
-      el('button', { class: 'btn small danger', type: 'button', style: { marginLeft: '6px' }, onclick: async () => { await ai.clearCachedModel(); await ai.closeClient(); toast('保存済みモデルを削除しました'); renderAiSetup(); } }, '削除')] : el('span', { class: 'warn' }, '保存済みのモデルはありません。「端末のファイル」から選択してください。')) : null,
+      el('button', { class: 'btn small danger', type: 'button', style: { marginLeft: '6px' }, onclick: async () => { await ai.clearCachedModel(); await ai.closeClient(); toast('保存済みモデルを削除しました'); renderAiSetup(); } }, '削除')] : el('span', { class: 'warn' }, '未保存です。上の手順で公式モデルを準備してください。')) : null,
     aiState.source === 'file' ? el('div', {},
       el('input', { type: 'file', accept: '.mikiri,.safetensors,application/octet-stream', onchange: e => { aiState.file = e.target.files[0] || null; } }),
       el('label', { class: 'row' }, el('input', { type: 'checkbox', checked: aiState.saveToCache, onchange: e => { aiState.saveToCache = e.target.checked; } }), '読み込んだモデルをこの端末に保存（次回から選択不要）')) : null,
@@ -578,7 +615,11 @@ function renderAiHistory() {
   }
   setChildren(box, 
     el('h2', {}, '行動履歴'),
-    el('div', { class: 'row' }, chip('estimate', '局面から推定'), chip('record', '記録モード（正確）'), chip('mjai', 'MJAI'), chip('paifu', '雀魂牌譜')),
+    el('button',{class:'btn small',type:'button',onclick:()=>{ aiState.mode='practice'; renderAiHistory(); }},'練習用の履歴で試す'),
+    m==='practice'?el('div',{},el('p',{},'東1局・親の第一ツモ。北を抜くか、打牌するかを検討します。'),
+      el('div',{class:'tiles'},[...practiceLog()[1].tehais[0], 'N'].map(t=>tileEl(t))),
+      runButtons(practiceLog,0,true)):null,
+    el('div', { class: 'row' }, chip('estimate', '局面から推定'), chip('record', '配牌から記録'), chip('mjai', 'MJAI'), chip('paifu', '雀魂牌譜')),
     ...body,
   );
 }
@@ -592,28 +633,33 @@ function runButtons(getEvents, seat, allowFull) {
 }
 
 async function runAi(getEvents, seat, full) {
+  if (aiState.running || aiState.installing) return toast('処理の完了をお待ちください');
   const out = document.getElementById('ai-result');
   if (!aiState.agreed) { toast('利用条件の確認にチェックしてください'); document.getElementById('ai-setup').scrollIntoView({ behavior: 'smooth' }); return; }
   let events;
-  try { events = getEvents(); } catch (e) { setChildren(out, el('p', { class: 'error' }, '履歴が不正です：' + e.message)); return; }
+  try { events = privateLog(getEvents(), seat); } catch (e) { setChildren(out, el('p', { class: 'error' }, '履歴が不正です：' + e.message)); return; }
   if (!events?.some(e => e.type === 'start_kyoku')) { setChildren(out, el('p', { class: 'error' }, 'start_kyoku から始まる履歴が必要です')); return; }
+  const last=events.at(-1);
+  const inputEvents=['hora','ryukyoku','end_kyoku','end_game'].includes(last.type)?events.slice(0,-1):events;
+  const sourceLabel={estimate:'推定履歴による近似',record:'配牌からの記録',mjai:'入力したMJAI',practice:'練習用の履歴'}[aiState.mode];
   const bar = el('i');
   const status = el('p', { class: 'notice' }, '準備中…');
   setChildren(out, status, el('div', { class: 'progress' }, bar));
   aiState.running = true;
+  for (const id of ['ai-setup','ai-history']) document.getElementById(id).inert=true;
   document.getElementById('ai-result-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
   const opts = { ...aiOpts(seat), onProgress: (text, ratio) => { status.textContent = text; if (ratio != null) bar.style.width = (100 * ratio).toFixed(0) + '%'; } };
   try {
-    if (aiState.source === 'file' && aiState.file && aiState.saveToCache) {
-      status.textContent = 'モデルを端末に保存中…';
-      try { await ai.cacheModel(aiState.file); } catch (e) { toast('端末への保存に失敗：' + e.message); }
-    }
     if (full) {
-      const r = await ai.analyzeAll(events, opts);
+      const r = await ai.analyzeAll(inputEvents, opts);
       setChildren(out, renderFullResults(events, r, seat));
     } else {
-      const r = await ai.analyze(events, opts);
-      setChildren(out, renderAiResult(r, seat, events));
+      const r = await ai.analyze(inputEvents, opts);
+      setChildren(out, renderAiResult(r, seat, inputEvents));
+    }
+    out.prepend(el('p',{class:'pill'+(sourceLabel.startsWith('推定')?' warn':'')},sourceLabel+' ・ '+inputEvents.length+'件 ・ '+opts.bot));
+    if(opts.source==='file' && opts.file && aiState.saveToCache) {
+      try {await ai.cacheModel(opts.file); } catch(e) {toast('保存できませんでした '+e.message);}
     }
   } catch (e) {
     console.error(e);
@@ -622,6 +668,8 @@ async function runAi(getEvents, seat, full) {
     await ai.closeClient();
   } finally {
     aiState.running = false;
+    for (const id of ['ai-setup','ai-history']) document.getElementById(id).inert=false;
+    if (ai.environmentInfo().ios) await ai.closeClient();
   }
 }
 
@@ -632,7 +680,7 @@ function renderAiResult({ result, backend, manifest, fallbackReason }) {
   if (!result.acted) {
     frag.append(el('p', { class: 'warn' }, '最後のイベントの時点で、自家に選択肢がありません（acted=false）。自家のツモ直後、または他家の打牌直後で止まる履歴にしてください。'));
   }
-  const top = result.top_k || [];
+  const top = (result.top_k || []).filter(c=>Number.isFinite(c.prob));
   const maxP = Math.max(...top.map(c => c.prob), 1e-9);
   frag.append(el('div', { class: 'rank-list' }, top.slice(0, 20).map((c, i) => el('div', { class: 'cand' + (i === 0 ? ' best' : '') },
     c.mjai?.pai ? tileEl(c.mjai.pai) : el('span', {}, ''),
@@ -643,11 +691,10 @@ function renderAiResult({ result, backend, manifest, fallbackReason }) {
   frag.append(el('p', { class: 'notice' }, '％は Miai の方策確率（その行動を選ぶ確率）です。和了率・放銃率・期待値ではありません。'));
   const er = ai.expectedReward(result, manifest);
   if (er != null) frag.append(el('p', {}, '局面評価（value ヘッドの加重平均）：', el('b', {}, er.toFixed(3)), el('span', { class: 'notice' }, '　モデル内部の報酬単位。pt への換算式は Web SDK では公開されていないため換算していません。')));
-  else frag.append(el('p', { class: 'notice' }, 'このモデルには結果予測ヘッド（outcome）がないため、局面評価・危険度は取得できません。'));
+  else frag.append(el('p', { class: 'notice' }, 'この判断の局面評価は取得できませんでした。'));
   const danger = ai.dangerRows(result, manifest);
   if (danger) {
-    const handKinds = new Set(fullHand(state).map(kindOf));
-    const rows = danger.filter(r => handKinds.has(r.kind));
+    const rows = danger;
     frag.append(el('details', {}, el('summary', {}, '危険度ヘッドの出力（生データ）'),
       el('p', { class: 'notice' }, 'モデルは牌ごと・相手ごとに ' + (result.tile_danger.classes) + ' クラスの確率分布を出力します。クラスの意味と相手の並び順は公式に文書化されていないため、解釈せず数値のみ表示します。'),
       el('div', { class: 'scroll-x' }, el('table', { class: 'data' },
@@ -665,15 +712,14 @@ function renderFullResults(events, { results, backend, manifest }, seat) {
   const list = el('div', { class: 'rank-list' });
   results.forEach((r, i) => {
     if (!r.acted || !r.top_k?.length) return;
-    // 実際の行動：次の自家イベント
-    const next = events.slice(i + 1).find(e => e.actor === seat && ['dahai', 'pon', 'daiminkan', 'ankan', 'kakan', 'kita', 'reach', 'hora'].includes(e.type));
+    const next = responseAt(events,i,seat);
     const ev = events[i];
     const best = r.top_k[0];
-    const actual = next ? ai.actionLabel(next.type === 'reach' ? { type: 'reach' } : next) : '（記録なし）';
-    const same = next && best.mjai && (best.mjai.type === next.type || (best.mjai.type === 'reach_dahai' && next.type === 'reach')) && (best.mjai.pai == null || best.mjai.pai === next.pai || next.type === 'reach');
+    const actual = next ? ai.actionLabel(next) : '（記録なし・判定保留）';
+    const same = matchesMove(best.mjai ?? (best.label==='none'?{type:'none'}:null),next);
     list.append(el('div', { class: 'cand' },
       el('span', { class: 'pill' }, '#' + (i + 1)),
-      el('div', {}, el('div', { class: 'main' }, ev.type === 'tsumo' ? 'ツモ ' + (ev.pai !== '?' ? label(ev.pai) : '') : SEAT_NAMES[(ev.actor - seat + 3) % 3] + 'の打牌 ' + (ev.pai ? label(ev.pai) : '')),
+      el('div', {}, el('div', { class: 'main' }, describeEvent(ev,seat)),
         el('div', { class: 'meta' }, 'AI1位：' + ai.actionLabel(best.mjai, best.label) + '（' + fmtPct(best.prob) + '）／実際：' + actual)),
       el('span', { class: 'pill ' + (same || !next ? '' : 'warn') }, !next ? '—' : same ? '一致' : '相違'),
     ));
@@ -688,7 +734,7 @@ function recorderUi() {
   const map = seatMap(state);
   if (!aiState.recording) {
     const hp = aiState.recordingHaipai;
-    const rem = remainingInfo(hp);
+    const rem = t => limitOf(t) - [...hp, ...state.table.dora.slice(0,1)].filter(x => x===t).length;
     out.push(
       el('p', { class: 'notice' }, '局開始時点の情報（局面タブの場風・局・本場・供託・親・持ち点・ドラ表示牌1枚目）と、自家の配牌13枚から記録を始めます。以後は手番に沿って牌をタップするだけで MJAI 履歴ができます。'),
       el('p', {}, '配牌 ' + hp.length + '/13'),
@@ -885,7 +931,7 @@ function renderData() {
     el('p', { class: 'warn' }, '対人オンライン対局中のリアルタイム補助や自動打牌には使用しないでください。雀魂など対局サービスへの接続機能はありません。'),
     el('ul', { class: 'notice' },
       el('li', {}, '推論エンジン：Mikiri（© 2026 nanomena, MIT License）— vendor/mikiri/LICENSE'),
-      el('li', {}, '学習済みモデル：同梱なし。配布元の条件に従って各自で用意'),
+      el('li', {}, '公式三麻モデル 2612 ・ Miai Mahjong by nanomena（Miai Model License 1.0）'),
       el('li', {}, '牌画像：FluffyStuff/riichi-mahjong-tiles（CC0 1.0）'),
       el('li', {}, 'データ：局面・設定・モデルはこの端末のブラウザ内に保存。外部サーバーへ送信しません'),
     ),
@@ -954,8 +1000,8 @@ document.querySelectorAll('nav.tabs button').forEach(b => b.addEventListener('cl
 document.getElementById('ver').textContent = 'v' + VERSION;
 renderBoardTab();
 
-if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
-  navigator.serviceWorker?.register('./sw.js').then(reg => {
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || ['localhost','127.0.0.1'].includes(location.hostname))) {
+  navigator.serviceWorker?.register('./sw.js',{updateViaCache:'none'}).then(reg => {
     reg.addEventListener('updatefound', () => {
       const w = reg.installing;
       w?.addEventListener('statechange', () => { if (w.state === 'installed' && navigator.serviceWorker.controller) toast('新しいバージョンを取得しました。再読み込みで反映されます', 5000); });

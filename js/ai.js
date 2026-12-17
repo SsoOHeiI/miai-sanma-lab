@@ -1,5 +1,7 @@
 // Miai（Mikiri SDK）による推論
 // SDK は vendor/mikiri に同梱（MIT）。学習済みモデルは同梱せず、端末のファイルまたはURLから読み込む。
+import { RELEASE, downloadRelease, verifyRelease, sha256 } from './model.js';
+export { sha256, RELEASE };
 import { label as tileLabel } from './tiles.js';
 
 const SDK_URL = new URL('../vendor/mikiri/dist/index.js', import.meta.url).href;
@@ -32,9 +34,9 @@ async function tx(mode, fn) {
     t.onerror = t.onabort = () => { db.close(); rej(t.error || new Error('IndexedDBの操作に失敗しました')); };
   });
 }
-export async function cacheModel(file) {
+export async function cacheModel(file, digest = null) {
   try { await navigator.storage?.persist?.(); } catch { /* 任意 */ }
-  const meta = { name: file.name, size: file.size, savedAt: new Date().toISOString() };
+  const meta = { digest, name: file.name, size: file.size, savedAt: new Date().toISOString() };
   await tx('readwrite', s => s.put({ meta, blob: file }, 'current'));
   return meta;
 }
@@ -51,12 +53,16 @@ export async function storageEstimate() {
   try { return await navigator.storage?.estimate?.(); } catch { return null; }
 }
 
-export async function sha256(bytes) {
-  const d = await crypto.subtle.digest('SHA-256', bytes);
-  return [...new Uint8Array(d)].map(b => b.toString(16).padStart(2, '0')).join('');
+export async function installOfficial(file, report, signal) {
+  const bytes = file ? await verifyRelease(new Uint8Array(await file.arrayBuffer())) : await downloadRelease(report,signal);
+  if (signal?.aborted) throw new Error('中止しました');
+  report?.('検証済みモデルを端末に保存中…', 1);
+  await closeClient();
+  return cacheModel(new File([bytes], RELEASE.name), RELEASE.digest);
 }
 
 // ---------- 推論クライアント ----------
+let activeFile = null;
 let client = null, clientKey = '', sdkPromise = null;
 
 export function environmentInfo() {
@@ -76,15 +82,15 @@ async function loadSdk() {
 
 export async function closeClient() {
   if (client) { try { await client.close(); } catch { /* 終了済み */ } }
-  client = null; clientKey = '';
+  client = null; clientKey = ''; activeFile = null;
 }
 
 /**
  * opts: { source:'cache'|'file'|'url', file, url, sha, seat, bot, eastOnly, backend, onProgress(text, ratio) }
  */
 export async function ensureClient(opts) {
-  const key = JSON.stringify([opts.source, opts.file?.name, opts.file?.size, opts.url, opts.seat, opts.bot, opts.eastOnly, opts.backend]);
-  if (client && clientKey === key) return client;
+  const key = JSON.stringify([opts.source, opts.file?.name, opts.file?.size, opts.sha, opts.url, opts.seat, opts.bot, opts.eastOnly, opts.backend]);
+  if (client && clientKey === key && (opts.source !== 'file' || opts.file === activeFile)) return client;
   await closeClient();
   const sdk = await loadSdk();
   if (!sdk.Riichi3P) throw new Error('SDKに Riichi3P がありません');
@@ -93,15 +99,16 @@ export async function ensureClient(opts) {
   let modelOpts;
   if (opts.source === 'url') {
     if (!opts.url) throw new Error('モデルURLを入力してください');
-    modelOpts = { modelUrl: new URL(opts.url, location.href).href, cacheKey: 'sanma-' + (opts.sha || '').slice(0, 16), expectedSha256: opts.sha || undefined, onDownloadProgress: progress };
+    modelOpts = { modelUrl: new URL(opts.url, location.href).href, expectedSha256: opts.sha || undefined, onDownloadProgress: progress };
   } else {
     const blob = opts.source === 'file' ? opts.file : await cachedModelBlob();
     if (!blob) throw new Error('モデルファイルが選択されていません（キャッシュもありません）');
     opts.onProgress?.('モデル読込 ' + mb(blob.size), null);
     const bytes = new Uint8Array(await blob.arrayBuffer());
-    if (opts.sha) {
+    const digest = opts.source === "cache" && (await cachedModelMeta())?.digest === RELEASE.digest ? RELEASE.digest : opts.sha;
+    if (digest) {
       const h = await sha256(bytes);
-      if (h !== opts.sha.toLowerCase()) throw new Error('SHA-256が一致しません（' + h.slice(0, 16) + '…）');
+      if (h !== digest.toLowerCase()) throw new Error('SHA-256が一致しません（' + h.slice(0, 16) + '…）');
     }
     modelOpts = { modelBytes: bytes };
   }
@@ -115,6 +122,7 @@ export async function ensureClient(opts) {
     client = await tryCreate('wasm');
     client.fallbackReason = e.message;
   }
+  activeFile = opts.source === "file" ? opts.file : null;
   clientKey = key;
   return client;
 }
@@ -124,13 +132,14 @@ function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
 export async function analyze(events, opts) {
   const c = await ensureClient(opts);
   opts.onProgress?.('推論中…', null);
-  // 毎回 start_game から流すので、セッションは局単位でリセットされる
+  await c.resetHand();
   const result = await c.feed(events, { withOutcome: Boolean(c.manifest?.outcome) });
   return { result, backend: c.backend, manifest: c.manifest, fallbackReason: c.fallbackReason };
 }
 
 export async function analyzeAll(events, opts) {
   const c = await ensureClient(opts);
+  await c.resetHand();
   const results = await c.analyzeLog(events, { withOutcome: Boolean(c.manifest?.outcome), onProgress: (a, b) => opts.onProgress?.('履歴を分析中 ' + a + '/' + b, b ? a / b : null) });
   return { results, backend: c.backend, manifest: c.manifest };
 }
@@ -159,7 +168,7 @@ export function actionLabel(m, rawLabel) {
 // value_probs の加重平均（spec: 等間隔ビンの加重平均がモデルの予測最終報酬）
 export function expectedReward(result, manifest) {
   const vp = result?.value_probs, sup = manifest?.outcome?.value_support;
-  if (!vp || !sup || vp.length < 2) return null;
+  if (!vp || !sup || vp.length < 2 || !vp.every(Number.isFinite) || !Number.isFinite(sup[0]) || !Number.isFinite(sup[1])) return null;
   const [lo, hi] = sup;
   let s = 0;
   vp.forEach((p, i) => { s += p * (lo + (hi - lo) * i / (vp.length - 1)); });

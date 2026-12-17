@@ -1,0 +1,6 @@
+Miai Mahjong by nanomena
+https://riichi.miai.moe/
+Copyright (c) 2026 nanomena
+Unmodified original three-player weights, distributed under the Miai Model License 1.0 in MODEL-LICENSE.txt.
+https://github.com/nanomena/mikiri/releases/tag/v2612
+SHA-256  a5e36dd77e476705a3f0f54f508a3d48d8472cf13945b261e148e90afb12ac24  riichi-3p-2612.safetensors

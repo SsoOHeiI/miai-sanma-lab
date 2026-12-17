@@ -155,3 +155,37 @@ dialog .actions .btn { flex: 1 1 40%; }
   .seat.kami, .seat.shimo { --tile-w: 18px; }
   .river { gap: 6px 1px; }
 }
+
+/* Size tiles relative to each seat. Opposing rivers stay six tiles wide. */
+.tile { height:calc(var(--tile-w) * 1.36); }
+button, .zone, .chip { touch-action:manipulation; }
+.river { min-height:calc(var(--tile-w) * 1.36 + 8px); }
+.melds,.tiles { min-height:calc(var(--tile-w) * 1.36 + 4px); }
+.meld { flex-wrap:wrap; max-width:100%; }
+.meld .from { white-space:nowrap; }
+.center .zone { max-width:100%; }
+.model-guide { padding:10px; border-radius:10px; background:#eef6f2; margin:10px 0; }
+.model-guide summary { color:var(--green-d); font-weight:700; }
+.model-guide a.btn { text-decoration:none; }
+#ai-result, #ai-setup, #ai-history, .field, .row > *, .cand > * { min-width:0; overflow-wrap:anywhere; }
+input,select,textarea { max-width:100%; }
+@media (max-width: 719px) {
+  .board { grid-template-columns:repeat(2,minmax(0,1fr));grid-template-areas:"kami shimo" "center center" "self self"; }
+  .center { flex-direction:row; flex-wrap:wrap; justify-content:space-evenly; gap:4px 8px; }
+  .seat.kami,.seat.shimo { --tile-w:clamp(15px,calc((100vw - 120px) / 12),30px); padding:4px; }
+  .seat .head { gap:4px; }
+  .seat .head button, .nuki button { min-height:30px !important; }
+  .nuki button { width:30px; }
+  .hand-area { --tile-w:min(36px,calc((100vw - 72px) / 14)); }
+  .palette-wrap { z-index:18; }
+  .palette { gap:6px 3px; }
+  .palette .tile { border-radius:5px; }
+  .row input:not([type=checkbox]),select,textarea, input[type=number] { font-size:16px; }
+  nav.tabs button { font-size:clamp(11px,3.45vw,14px); padding-inline:4px; }
+  .palette-ctrl .btn { padding-inline:5px; }
+}
+@media (max-width:360px) {
+  .seat.kami,.seat.shimo { --tile-w:calc((100vw - 108px) / 12); }
+  .river { column-gap:1px; }
+}
+@media (max-height:700px) { .palette-wrap { position:static; } }
